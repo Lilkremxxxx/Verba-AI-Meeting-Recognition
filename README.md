@@ -69,7 +69,6 @@ Mục tiêu của dự án là rút ngắn thời gian viết biên bản họp 
   - `tasks`
   - `deadlines`
 - Có cơ chế chia transcript thành nhiều chunk nếu nội dung dài
-- Có cơ chế xoay vòng nhiều Gemini API key khi bị rate limit
 
 ### 5. Trải nghiệm đọc biên bản
 
@@ -283,14 +282,6 @@ PHOWHISPER_DEVICE=cuda
 PHOWHISPER_COMPUTE_TYPE=float16
 PHOWHISPER_BATCH_SIZE=16
 PHOWHISPER_BEAM_SIZE=1
-```
-
-Ngoài `LLM_API_KEY`, backend còn hỗ trợ nhiều key theo dạng:
-
-```env
-GEMINI_API_KEY1=...
-GEMINI_API_KEY2=...
-GEMINI_API_KEY3=...
 ```
 
 ## API chính

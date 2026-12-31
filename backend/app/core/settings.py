@@ -38,9 +38,6 @@ class Settings:
     )
     summary_chunk_char_limit: int = int(os.getenv('SUMMARY_CHUNK_CHAR_LIMIT', '7000'))
     summary_chunk_overlap: int = int(os.getenv('SUMMARY_CHUNK_OVERLAP', '400'))
-    gemini_key_cooldown_seconds: int = int(
-        os.getenv('GEMINI_KEY_COOLDOWN_SECONDS', '30')
-    )
 
     phowhisper_ct2_dir: str = os.getenv(
         'PHOWHISPER_CT2_DIR',
@@ -70,24 +67,9 @@ class Settings:
             )
 
     @property
-    def gemini_api_keys(self) -> List[str]:
-        keys: List[str] = []
-        env_names = ['LLM_API_KEY']
-        env_names.extend(
-            sorted(
-                (
-                    name
-                    for name in os.environ
-                    if name.startswith('GEMINI_API_KEY') and name[14:].isdigit()
-                ),
-                key=lambda name: int(name[14:]),
-            )
-        )
-        for env_name in env_names:
-            value = os.getenv(env_name, '').strip()
-            if value and value not in keys:
-                keys.append(value)
-        return keys
+    def gemini_api_key(self) -> str:
+        # LLM_API_KEY is the name the README has documented so far.
+        return (os.getenv('GEMINI_API_KEY') or os.getenv('LLM_API_KEY', '')).strip()
 
 
 settings = Settings()
