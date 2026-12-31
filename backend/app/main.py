@@ -1,13 +1,13 @@
 ﻿import time
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.api.api_router import api_router
 from app.core.settings import settings
 from app.db.migrations import apply_migrations
-from app.db.session import close_pool, create_pool, get_db
+from app.db.session import close_pool, create_pool
 
 # python -m uvicorn app.main:app --reload
 app = FastAPI(title='AI Meeting')
@@ -31,13 +31,6 @@ async def add_process_time_header(request: Request, call_next):
 
 app.include_router(api_router)
 
-
-@app.get('/health')
-async def health(db=Depends(get_db)):
-    await db.execute('SELECT 1')
-    return {'status': 'ok'}
-
-
 settings.upload_dir.mkdir(exist_ok=True)
 app.mount(settings.media_mount_path, StaticFiles(directory=str(settings.upload_dir)), name='media')
 
@@ -50,3 +43,10 @@ async def startup_event():
 @app.on_event('shutdown')
 async def shutdown_event():
     await close_pool()
+
+
+@app.get('/health')
+async def health():
+    async with (await create_pool()).acquire() as db:
+        await db.execute('SELECT 1')
+    return {'status': 'ok'}
