@@ -1,0 +1,66 @@
+name: verba
+
+services:
+  db:
+    image: postgres:16-alpine
+    # No published port: only the backend reaches it, so the fixed password stays local.
+    environment:
+      POSTGRES_DB: verba
+      POSTGRES_USER: verba
+      POSTGRES_PASSWORD: verba
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: during first-time setup the server answers on its socket before it is ready.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "verba", "-d", "verba"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build: ./backend
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment:
+      PG_HOST: db
+      PG_PORT: "5432"
+      PG_DBNAME: verba
+      PG_USER: verba
+      PG_PASSWORD: verba
+      # The image has no CUDA libraries.
+      PHOWHISPER_DEVICE: cpu
+      PHOWHISPER_COMPUTE_TYPE: int8
+      PHOWHISPER_CT2_DIR: /app/.cache/phowhisper-medium-ct2
+    # Without a SECRET_KEY in backend/.env, use a random one: logins then end when the backend restarts.
+    command:
+      - sh
+      - -c
+      - |
+        export SECRET_KEY="$${SECRET_KEY:-$$(python -c 'import secrets; print(secrets.token_hex(32))')}"
+        exec uvicorn app.main:app --host 0.0.0.0 --port 8000
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - uploads:/app/uploads
+      - models:/app/.cache
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      - backend
+    ports:
+      - "127.0.0.1:8080:8080"
+
+volumes:
+  db-data:
+  uploads:
+  models:
