@@ -1,10 +1,13 @@
-﻿import os
+﻿import logging
+import os
 from pathlib import Path
 
 from faster_whisper import BatchedInferencePipeline, WhisperModel
 
 from app.core.settings import settings
 
+
+logger = logging.getLogger(__name__)
 
 if settings.cuda12_dll_dir.exists():
     os.environ['PATH'] = f"{settings.cuda12_dll_dir}{os.pathsep}" + os.environ.get('PATH', '')
@@ -21,13 +24,23 @@ def resolve_audio_path(audio_path: str) -> str:
     return str(settings.upload_dir / audio_path)
 
 
-def build_ct2_transcriber() -> BatchedInferencePipeline:
+def resolve_model_source() -> str:
     model_dir = Path(settings.phowhisper_ct2_dir)
-    if not model_dir.exists():
-        raise RuntimeError(f'PhoWhisper CTranslate2 model directory not found: {model_dir}')
+    if model_dir.exists():
+        return str(model_dir)
+    if settings.stt_fallback_model:
+        logger.warning(
+            '[STT] PhoWhisper not found at %s, using "%s" instead (downloaded on first use)',
+            model_dir,
+            settings.stt_fallback_model,
+        )
+        return settings.stt_fallback_model
+    raise RuntimeError(f'PhoWhisper CTranslate2 model directory not found: {model_dir}')
 
+
+def build_ct2_transcriber() -> BatchedInferencePipeline:
     model = WhisperModel(
-        str(model_dir),
+        resolve_model_source(),
         device=settings.phowhisper_device,
         compute_type=settings.phowhisper_compute_type,
     )

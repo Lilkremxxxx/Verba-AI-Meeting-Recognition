@@ -47,11 +47,12 @@ class Settings:
     ).strip()
     phowhisper_batch_size: int = int(os.getenv('PHOWHISPER_BATCH_SIZE', '16'))
     phowhisper_beam_size: int = int(os.getenv('PHOWHISPER_BEAM_SIZE', '1'))
-    phowhisper_device: str = os.getenv('PHOWHISPER_DEVICE', 'cuda').strip()
+    phowhisper_device: str = os.getenv('PHOWHISPER_DEVICE', 'cpu').strip()
     phowhisper_compute_type: str = os.getenv(
         'PHOWHISPER_COMPUTE_TYPE',
-        'float16',
+        'int8',
     ).strip()
+    stt_fallback_model: str = os.getenv('STT_FALLBACK_MODEL', '').strip()
     cuda12_dll_dir: Path = BASE_DIR / 'third_party' / 'cuda12'
 
     cors_origins: List[str] | None = None
