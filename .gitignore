@@ -62,3 +62,4 @@ backend/app/third_party/
 
 *.md
 !README.md
+!PROCESS.md
