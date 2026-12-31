@@ -1,8 +1,13 @@
 import os
+from datetime import timedelta
 from pathlib import Path
+
+from app.core.security import create_access_token
 from .base import FileTooLargeError, StorageError, StorageService
 
 CHUNK_SIZE = 1024 * 1024
+# Every seek re-checks the link: 90 minutes at 0.75x speed takes 2 hours, plus time for pauses.
+MEDIA_LINK_LIFETIME = timedelta(hours=3)
 
 class LocalStorageService(StorageService):
     def __init__(self, base_dir=None, base_url="http://localhost:8000"):
@@ -52,7 +57,9 @@ class LocalStorageService(StorageService):
 
     def get_url(self, storage_path: str) -> str:
         # Trả về full URL để frontend có thể load audio từ CORS domain khác
-        return f"{self.base_url}/media/{storage_path}"
+        # <audio src> không gửi được header Authorization nên quyền truy cập nằm trong link đã ký
+        token = create_access_token({"media": storage_path}, MEDIA_LINK_LIFETIME)
+        return f"{self.base_url}/media/{token}"
 
     def exists(self, storage_path: str) -> bool:
         return self.resolve(storage_path).exists()

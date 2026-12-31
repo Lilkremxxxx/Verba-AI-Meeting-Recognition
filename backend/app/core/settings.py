@@ -19,7 +19,6 @@ class Settings:
     base_dir: Path = BASE_DIR
     env_path: Path = ENV_PATH
     upload_dir: Path = BASE_DIR / 'uploads'
-    media_mount_path: str = '/media'
     # 90 minutes of 16-bit 48 kHz mono WAV is 494 MiB; the frontend also stops at 500.
     max_upload_bytes: int = int(os.getenv('MAX_UPLOAD_MB', '500')) * 1024 * 1024
 
