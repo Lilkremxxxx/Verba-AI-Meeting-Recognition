@@ -1,4 +1,5 @@
-﻿import json
+﻿import asyncio
+import json
 import os
 import uuid
 import logging
@@ -6,9 +7,11 @@ from pathlib import PureWindowsPath
 from typing import Optional
 
 import asyncpg
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.routing import APIRoute
 
 from app.api.endpoints.auth import get_current_user
+from app.core.settings import settings
 from app.db.session import get_db
 from app.schemas.meeting import (
     SummarizeByIdRequest,
@@ -17,6 +20,7 @@ from app.schemas.meeting import (
     SummaryUpdateRequest,
 )
 from app.schemas.user import UserOut
+from app.services.storage.base import FileTooLargeError
 from app.services.storage.local import LocalStorageService
 from app.services.summary_service import (
     build_summary_response,
@@ -27,7 +31,32 @@ from app.services.summary_service import (
 
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
+MULTIPART_OVERHEAD_BYTES = 1024 * 1024
+
+
+class LimitedBodyRoute(APIRoute):
+    # FastAPI spools the whole body to a temp file before the endpoint (or its auth) runs,
+    # so the size must be enforced while the body is being received.
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def limited_handler(request: Request):
+            received = 0
+
+            async def receive():
+                nonlocal received
+                message = await request.receive()
+                received += len(message.get('body', b''))
+                if received > settings.max_upload_bytes + MULTIPART_OVERHEAD_BYTES:
+                    raise upload_too_large()
+                return message
+
+            return await handler(Request(request.scope, receive))
+
+        return limited_handler
+
+
+router = APIRouter(route_class=LimitedBodyRoute)
 
 
 async def ensure_done_status_if_completed(
@@ -101,6 +130,11 @@ def normalize_summary_update(request: SummaryUpdateRequest) -> SummaryData:
         tasks=tasks,
         deadlines=deadlines,
     )
+
+
+def upload_too_large() -> HTTPException:
+    limit_mb = settings.max_upload_bytes // (1024 * 1024)
+    return HTTPException(status_code=413, detail=f'File too large. Maximum is {limit_mb} MB')
 
 
 def clean_filename(filename: str | None) -> str:
@@ -190,7 +224,12 @@ async def upload_single_meeting(
         storage_path = f'{user_id}/{meeting_id}/audio.{extension}'
 
         storage = LocalStorageService()
-        saved_path = storage.save_file(audio.file, storage_path)
+        try:
+            saved_path = await asyncio.to_thread(
+                storage.save_file, audio.file, storage_path, settings.max_upload_bytes
+            )
+        except FileTooLargeError:
+            raise upload_too_large()
         file_stat = os.stat(saved_path)
 
         await db.execute(

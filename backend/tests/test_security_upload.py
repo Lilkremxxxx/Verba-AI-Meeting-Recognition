@@ -3,6 +3,7 @@ import os
 import sys
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from fastapi.testclient import TestClient
 
 from app.api.endpoints import meetings, transcripts
 from app.api.endpoints.auth import get_current_user
+from app.core.settings import settings
 from app.db.session import get_db
 from app.schemas.user import UserOut
 from app.services.storage.base import StorageError
@@ -117,7 +119,7 @@ def test_storage_refuses_paths_outside_its_directory(tmp_path, upload_dir, path)
         with pytest.raises(StorageError):
             operation(path)
     with outside.open('rb') as source, pytest.raises(StorageError):
-        storage.save_file(source, path)
+        storage.save_file(source, path, max_bytes=100)
     assert outside.read_bytes() == b'keep'
 
 
@@ -154,3 +156,93 @@ def test_transcribing_an_escaping_path_marks_the_meeting_failed(upload_dir, db, 
     with pytest.raises(StorageError):
         asyncio.run(transcripts.process_transcription('m1', '../outside.mp3', 'vi'))
     assert db.calls[-1][1] == ('FAILED', 'm1')
+
+
+class RecordingSource:
+    def __init__(self, chunks):
+        self.chunks = list(chunks)
+        self.sizes = []
+
+    def read(self, size=-1):
+        self.sizes.append(size)
+        chunk = self.chunks.pop(0) if self.chunks else b''
+        if isinstance(chunk, Exception):
+            raise chunk
+        return chunk
+
+
+def test_upload_at_the_limit_is_accepted(client, monkeypatch):
+    monkeypatch.setattr(meetings, 'settings', replace(settings, max_upload_bytes=1000))
+
+    response = upload(client, 'a.mp3', b'x' * 1000)
+
+    assert response.status_code == 200
+    assert response.json()['data']['size'] == 1000
+
+
+def test_upload_over_the_limit_is_refused_and_leaves_no_file(client, db, tmp_path, monkeypatch):
+    monkeypatch.setattr(meetings, 'settings', replace(settings, max_upload_bytes=1000))
+
+    response = upload(client, 'a.mp3', b'x' * 1001)
+
+    assert response.status_code == 413
+    assert db.calls == []
+    assert stored_files(tmp_path) == []
+
+
+def test_storage_stops_reading_and_deletes_the_partial_file(tmp_path, upload_dir):
+    source = RecordingSource([b'x' * 60, b'x' * 60, b'x' * 60])
+
+    with pytest.raises(StorageError):
+        LocalStorageService().save_file(source, 'user/meeting/audio.mp3', max_bytes=100)
+    assert len(source.sizes) == 2
+    assert all(0 < size <= 1024 * 1024 for size in source.sizes)
+    assert stored_files(tmp_path) == []
+
+
+def test_storage_deletes_the_partial_file_when_the_copy_fails(tmp_path, upload_dir):
+    source = RecordingSource([b'x' * 60, OSError('disk full')])
+
+    with pytest.raises(StorageError):
+        LocalStorageService().save_file(source, 'user/meeting/audio.mp3', max_bytes=100)
+    assert stored_files(tmp_path) == []
+
+
+def test_endless_request_body_is_cut_off(client, db, tmp_path, monkeypatch):
+    monkeypatch.setattr(meetings, 'settings', replace(settings, max_upload_bytes=1000))
+    head = (
+        b'--b\r\nContent-Disposition: form-data; name="audio"; filename="a.mp3"\r\n'
+        b'Content-Type: audio/mpeg\r\n\r\n'
+    )
+    received = 0
+    sent = []
+
+    async def receive():
+        nonlocal received
+        body = b'x' * 65536 if received else head
+        received += len(body)
+        assert received < 10 * 1024 * 1024, 'the server keeps reading past the limit'
+        return {'type': 'http.request', 'body': body, 'more_body': True}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        'type': 'http',
+        'asgi': {'version': '3.0'},
+        'http_version': '1.1',
+        'method': 'POST',
+        'scheme': 'http',
+        'path': '/meetings/upload',
+        'raw_path': b'/meetings/upload',
+        'root_path': '',
+        'query_string': b'',
+        'headers': [(b'content-type', b'multipart/form-data; boundary=b')],
+        'client': ('testclient', 1),
+        'server': ('testserver', 80),
+    }
+    asyncio.run(client.app(scope, receive, send))
+
+    assert sent[0]['status'] == 413
+    assert db.calls == []
+    assert stored_files(tmp_path) == []

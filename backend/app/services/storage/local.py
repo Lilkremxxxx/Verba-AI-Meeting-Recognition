@@ -1,6 +1,8 @@
 import os
 from pathlib import Path
-from .base import StorageError, StorageService
+from .base import FileTooLargeError, StorageError, StorageService
+
+CHUNK_SIZE = 1024 * 1024
 
 class LocalStorageService(StorageService):
     def __init__(self, base_dir=None, base_url="http://localhost:8000"):
@@ -19,14 +21,23 @@ class LocalStorageService(StorageService):
             raise StorageError("Path is outside the storage directory")
         return full_path
 
-    def save_file(self, file_obj, storage_path) -> str:
+    def save_file(self, file_obj, storage_path, max_bytes: int) -> str:
         full_path = self.resolve(storage_path)
         full_path.parent.mkdir(parents=True, exist_ok=True)
         try:
+            written = 0
             with open(full_path, "wb") as f:
-                f.write(file_obj.read())
+                while chunk := file_obj.read(CHUNK_SIZE):
+                    written += len(chunk)
+                    if written > max_bytes:
+                        raise FileTooLargeError(f"File is larger than {max_bytes} bytes")
+                    f.write(chunk)
             return str(full_path)
+        except FileTooLargeError:
+            full_path.unlink(missing_ok=True)
+            raise
         except Exception as e:
+            full_path.unlink(missing_ok=True)
             raise StorageError(f"Failed to save file: {e}")
 
     def delete(self, storage_path: str) -> bool:

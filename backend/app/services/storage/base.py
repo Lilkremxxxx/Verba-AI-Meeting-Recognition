@@ -24,7 +24,7 @@ class StorageService(ABC):
     """
 
     @abstractmethod
-    def save_file(self, file_obj, filename) -> str:
+    def save_file(self, file_obj, filename, max_bytes: int) -> str:
         """
         Save file, return path.
         
@@ -33,12 +33,14 @@ class StorageService(ABC):
             user_id: UUID of the user uploading the file
             meeting_id: UUID of the meeting
             filename: Original filename to store the file as
-            
+            max_bytes: Largest size to accept
+
         Returns:
             str: Storage path where the file was stored
                  Format: uploads/{user_id}/{meeting_id}/{filename}
             
         Raises:
+            FileTooLargeError: If the file is larger than max_bytes
             StorageError: If upload fails due to storage issues
         """
         pass
@@ -97,3 +99,7 @@ class StorageError(Exception):
     operations fail due to storage-specific issues.
     """
     pass
+
+
+class FileTooLargeError(StorageError):
+    """Raised when a file is larger than the caller allows."""
