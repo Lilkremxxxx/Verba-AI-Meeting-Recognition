@@ -331,7 +331,11 @@ export default function MeetingDetailPage() {
           }
 
           const updatedMeeting = meetingResult.data;
-          setMeeting(updatedMeeting);
+          // Each response signs a new audio link; swapping src would restart playback
+          setMeeting((prev) => ({
+            ...updatedMeeting,
+            audioUrl: prev?.audioUrl ?? updatedMeeting.audioUrl,
+          }));
 
           if (updatedMeeting.status === "DONE") {
             clearInterval(pollingIntervalRef.current!);

@@ -69,7 +69,6 @@ Mục tiêu của dự án là rút ngắn thời gian viết biên bản họp 
   - `tasks`
   - `deadlines`
 - Có cơ chế chia transcript thành nhiều chunk nếu nội dung dài
-- Có cơ chế xoay vòng nhiều Gemini API key khi bị rate limit
 
 ### 5. Trải nghiệm đọc biên bản
 
@@ -147,12 +146,9 @@ verba/
 |  |  |- services/
 |  |  |- types/
 |  |  `- utils/
-|  `- mock-server/
-|- contracts/
-|  |- api.md
-|  `- Structure.md
-|- public/
-`- requirements.txt
+|  `- public/
+|- docker-compose.yml
+`- PROCESS.md
 ```
 
 ## Công nghệ sử dụng
@@ -182,80 +178,65 @@ verba/
 
 ## Cách chạy local
 
-### Yêu cầu trước khi chạy
+### Quick start (Docker)
 
-- Node.js 18+
-- Python 3.10+
-- PostgreSQL
-- Mô hình PhoWhisper CTranslate2 trong thư mục `backend/.cache/`
-- Gemini API key để dùng tính năng summary
-
-### 1. Chạy backend
-
-Từ thư mục gốc dự án:
+You need [Docker](https://docs.docker.com/get-docker/) with Compose 2.24 or newer. From the repository root:
 
 ```bash
-cd backend
+docker compose up --build
+```
+
+Then open <http://localhost:8080> and create an account. The API docs are at <http://localhost:8000/docs>. The database schema is created at startup.
+
+**Gemini key.** Everything except summaries works without one. To enable summaries, copy `backend/.env.example` to `backend/.env`, set `GEMINI_API_KEY`, and run the command again. Set `SECRET_KEY` in the same file to stay logged in after a backend restart.
+
+**First transcription.** The speech model is not in the image. The first transcription downloads the multilingual Whisper `medium` model (about 1.5 GB) into the `models` volume, so it takes much longer than the next ones. Follow it with `docker compose logs -f backend`.
+
+**PhoWhisper.** [PhoWhisper](https://github.com/VinAIResearch/PhoWhisper) is the model this project was built for, but it is not published by the faster-whisper authors and is not downloaded automatically. If you have PhoWhisper-medium converted to CTranslate2 format, copy it in and it is used instead of Whisper:
+
+```bash
+docker compose cp ./phowhisper-medium-ct2 backend:/app/.cache/phowhisper-medium-ct2
+```
+
+Stop with `docker compose down`. Adding `-v` also deletes the database, the uploads and the downloaded model.
+
+### Run without Docker
+
+You need Python 3.11, Node.js 22 and an empty PostgreSQL 13+ database.
+
+Backend, from `backend/`:
+
+```bash
 python -m venv .venv
-```
-
-Windows:
-
-```bash
-.venv\Scripts\activate
-```
-
-macOS/Linux:
-
-```bash
-source .venv/bin/activate
-```
-
-Cài dependencies:
-
-```bash
-pip install -r ..\requirements.txt
-```
-
-Chạy server:
-
-```bash
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env             # then set SECRET_KEY and PG_*
 uvicorn app.main:app --reload
 ```
 
-Backend mặc định chạy tại:
-
-```text
-http://localhost:8000
-```
-
-Swagger docs:
-
-```text
-http://localhost:8000/docs
-```
-
-### 2. Chạy frontend
+Frontend, from `frontend/` (<http://localhost:8080>):
 
 ```bash
-cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
-Frontend mặc định chạy tại:
+If the backend is not at `http://localhost:8000`, copy `frontend/.env.example` to `frontend/.env` and change the address. Both `.env.example` files list every setting with its default.
 
-```text
-http://localhost:5173
+### Tests
+
+```bash
+pip install -r backend/requirements-dev.txt
+ruff check .
+python -m pytest backend/tests
+
+cd frontend
+npx tsc --noEmit -p tsconfig.app.json
+npm run build
+npm test
 ```
 
-### 3. Cấu hình frontend gọi đúng backend
-
-Tạo file `.env` trong `frontend/`:
-
-```env
-VITE_API_BASE_URL=http://localhost:8000
-```
+`backend/tests/test_postgres.py` is skipped unless `VERBA_TEST_POSTGRES=1` and the `PG_*` variables point to an empty database. CI always runs it.
 
 ## Biến môi trường cần thiết
 
@@ -274,24 +255,19 @@ PG_DBNAME=verba
 PG_USER=postgres
 PG_PASSWORD=your_password
 
-LLM_API_KEY=your_gemini_api_key
+GEMINI_API_KEY=your_gemini_api_key
 LLM_MODEL=gemini-2.5-flash
 LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta
+MAX_UPLOAD_MB=500
 
 PHOWHISPER_CT2_DIR=backend/.cache/phowhisper-medium-ct2
-PHOWHISPER_DEVICE=cuda
-PHOWHISPER_COMPUTE_TYPE=float16
+PHOWHISPER_DEVICE=cpu
+PHOWHISPER_COMPUTE_TYPE=int8
 PHOWHISPER_BATCH_SIZE=16
 PHOWHISPER_BEAM_SIZE=1
 ```
 
-Ngoài `LLM_API_KEY`, backend còn hỗ trợ nhiều key theo dạng:
-
-```env
-GEMINI_API_KEY1=...
-GEMINI_API_KEY2=...
-GEMINI_API_KEY3=...
-```
+Máy có GPU NVIDIA thì đặt `PHOWHISPER_DEVICE=cuda` và `PHOWHISPER_COMPUTE_TYPE=float16`. Danh sách đầy đủ nằm trong `backend/.env.example`.
 
 ## API chính
 
@@ -312,10 +288,9 @@ GEMINI_API_KEY3=...
 - `POST /meetings/{meeting_id}/summarize`
 - `GET /meetings/{meeting_id}/summary`
 
-Chi tiết hợp đồng API đang được mô tả thêm trong:
+File ghi âm chỉ được trả qua đường dẫn có chữ ký và có hạn (`GET /media/{token}`), lấy từ `GET /meetings/{meeting_id}` của chính chủ cuộc họp.
 
-- `contracts/api.md`
-- `contracts/Structure.md`
+Mô tả API đầy đủ xem tại `/docs` khi backend đang chạy.
 
 ## Trạng thái hiện tại
 
@@ -333,8 +308,7 @@ Tuy nhiên, khi public lên GitHub nên lưu ý một số điểm:
 
 - Frontend đã có logic gọi `PATCH /meetings/{id}/transcript`, nhưng backend hiện chưa implement endpoint này.
 - Endpoint `POST /summarize` hiện đang để `501 Not implemented`; frontend đang dùng luồng `GET /meetings/{id}/summary` thay thế.
-- Repo hiện chưa thấy migration hoặc seed database hoàn chỉnh trong cấu trúc hiện tại, nên cần chuẩn bị schema PostgreSQL trước khi chạy end-to-end.
-- `requirements.txt` là danh sách phụ thuộc ở mức cơ bản; khi dựng môi trường STT hoặc LLM thật có thể cần bổ sung theo máy và GPU đang dùng.
+- Bản cài mặc định dùng Whisper `medium` đa ngôn ngữ; muốn dùng PhoWhisper phải tự chép model đã chuyển sang CTranslate2 vào (xem phần Quick start).
 
 ## Định hướng phát triển
 

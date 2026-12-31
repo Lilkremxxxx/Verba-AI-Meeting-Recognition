@@ -48,7 +48,7 @@ function formatDate(isoString: string): string {
 
 function createHeading(
   text: string,
-  heading: HeadingLevel,
+  heading: (typeof HeadingLevel)[keyof typeof HeadingLevel],
   spacing?: { before?: number; after?: number },
 ): Paragraph {
   return new Paragraph({
@@ -68,7 +68,7 @@ function createLabelValueParagraph(label: string, value: string): Paragraph {
   });
 }
 
-function createPlainParagraph(text: string, after = SECTION_SPACING.itemAfter): Paragraph {
+function createPlainParagraph(text: string, after: number = SECTION_SPACING.itemAfter): Paragraph {
   return new Paragraph({
     text,
     spacing: { after },

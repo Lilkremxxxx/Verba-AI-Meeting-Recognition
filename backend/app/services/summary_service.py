@@ -3,7 +3,6 @@
 import json
 import logging
 import re
-import time
 from typing import List, Optional
 
 import asyncpg
@@ -16,48 +15,25 @@ from app.schemas.meeting import SummaryData, SummarizeByIdResponse
 
 
 logger = logging.getLogger(__name__)
-GEMINI_KEY_COOLDOWNS: dict[str, float] = {}
-GEMINI_KEY_CURSOR = 0
 
 
-def iter_gemini_api_keys() -> List[tuple[int, str]]:
-    if not settings.gemini_api_keys:
-        return []
-
-    global GEMINI_KEY_CURSOR
-    total = len(settings.gemini_api_keys)
-    now = time.time()
-    available: List[tuple[int, str]] = []
-    cooling_down: List[tuple[int, str]] = []
-
-    for offset in range(total):
-        index = (GEMINI_KEY_CURSOR + offset) % total
-        api_key = settings.gemini_api_keys[index]
-        cooldown_until = GEMINI_KEY_COOLDOWNS.get(api_key, 0)
-        if cooldown_until > now:
-            cooling_down.append((index, api_key))
-        else:
-            available.append((index, api_key))
-
-    return available if available else cooling_down
+def redact_gemini_key(text: str) -> str:
+    # Google repeats the key in some errors, e.g. "Consumer 'api_key:...' has been suspended".
+    return text.replace(settings.gemini_api_key, '[redacted]')
 
 
-def mark_gemini_key_rate_limited(api_key: str, key_index: int) -> None:
-    GEMINI_KEY_COOLDOWNS[api_key] = time.time() + settings.gemini_key_cooldown_seconds
-    logger.warning(
-        '[Gemini] Key #%s hit rate limit, cooldown %ss',
-        key_index,
-        settings.gemini_key_cooldown_seconds,
-    )
+class _RedactKeyFilter(logging.Filter):
+    # Replies are logged as previews and inside validation errors, so redact every line in one place.
+    def filter(self, record: logging.LogRecord) -> bool:
+        key = settings.gemini_api_key
+        if key:
+            message = record.getMessage()
+            if key in message:
+                record.msg, record.args = message.replace(key, '[redacted]'), None
+        return True
 
 
-def mark_gemini_key_success(api_key: str) -> None:
-    global GEMINI_KEY_CURSOR
-    try:
-        GEMINI_KEY_CURSOR = settings.gemini_api_keys.index(api_key)
-    except ValueError:
-        return
-    GEMINI_KEY_COOLDOWNS.pop(api_key, None)
+logger.addFilter(_RedactKeyFilter())
 
 
 def render_transcript_with_timestamps(transcript_json_value: object) -> str:
@@ -250,8 +226,11 @@ def merge_summary_chunks(chunk_results: List[dict]) -> dict:
 
 
 async def call_gemini_summarize(transcript: str) -> dict:
-    if not settings.gemini_api_keys:
-        raise HTTPException(status_code=500, detail='LLM_API_KEY not configured')
+    if not settings.gemini_api_key:
+        raise HTTPException(status_code=500, detail='GEMINI_API_KEY not configured')
+    # httpcore logs an illegal header value in full at DEBUG.
+    if not (settings.gemini_api_key.isascii() and settings.gemini_api_key.isprintable()):
+        raise HTTPException(status_code=500, detail='GEMINI_API_KEY contains invalid characters')
 
     prompt = f"""Ban la he thong trich xuat bien ban cuoc hop tu MOT DOAN transcript.
 
@@ -300,13 +279,11 @@ Transcript doan nay:
             max_output_attempts.append(candidate)
 
     native_base_url = settings.llm_base_url.removesuffix('/openai')
-    headers = {'Content-Type': 'application/json'}
+    url = f'{native_base_url}/models/{settings.llm_model}:generateContent'
+    headers = {'Content-Type': 'application/json', 'x-goog-api-key': settings.gemini_api_key}
 
     try:
         async with httpx.AsyncClient(timeout=90.0) as client:
-            last_parse_error = None
-            last_api_error_detail = None
-
             for max_output_tokens in max_output_attempts:
                 payload = {
                     'contents': [{'parts': [{'text': prompt}]}],
@@ -317,78 +294,70 @@ Transcript doan nay:
                     },
                 }
 
-                for key_position, api_key in iter_gemini_api_keys():
-                    key_index = key_position + 1
-                    url = f'{native_base_url}/models/{settings.llm_model}:generateContent?key={api_key}'
-                    response = await client.post(url, headers=headers, json=payload)
+                response = await client.post(url, headers=headers, json=payload)
 
-                    if response.status_code == 429:
-                        last_api_error_detail = f'Gemini API key #{key_index} hit rate limit'
-                        mark_gemini_key_rate_limited(api_key, key_index)
-                        continue
+                if response.status_code == 429:
+                    logger.warning('[Gemini] Hit rate limit')
+                    raise HTTPException(status_code=502, detail='Gemini API error: rate limit reached')
 
-                    if response.status_code != 200:
-                        logger.error('[Gemini] HTTP %s on key #%s: %s', response.status_code, key_index, response.text[:500])
-                        raise HTTPException(status_code=502, detail=f'Gemini API error: HTTP {response.status_code}')
-
-                    data = response.json()
-                    if 'error' in data:
-                        error_status = str(data['error'].get('status', ''))
-                        error_msg = data['error'].get('message', str(data['error']))
-                        if error_status == 'RESOURCE_EXHAUSTED':
-                            last_api_error_detail = error_msg
-                            mark_gemini_key_rate_limited(api_key, key_index)
-                            continue
-                        raise HTTPException(status_code=502, detail=f'Gemini API error: {error_msg}')
-
-                    candidates = data.get('candidates') or []
-                    if not candidates:
-                        raise HTTPException(status_code=502, detail='No response from Gemini')
-
-                    candidate = candidates[0]
-                    finish_reason = candidate.get('finishReason')
-                    content = (
-                        candidate
-                        .get('content', {})
-                        .get('parts', [{}])[0]
-                        .get('text', '')
-                        .strip()
+                if response.status_code != 200:
+                    logger.error(
+                        '[Gemini] HTTP %s: %s',
+                        response.status_code,
+                        redact_gemini_key(response.text)[:500],
                     )
-                    if not content:
-                        raise HTTPException(status_code=502, detail='Empty response from Gemini')
+                    raise HTTPException(status_code=502, detail=f'Gemini API error: HTTP {response.status_code}')
 
-                    try:
-                        result = extract_json_object(content)
-                    except json.JSONDecodeError as exc:
-                        last_parse_error = exc
-                        logger.warning(
-                            '[Gemini] JSON parse failed with maxOutputTokens=%s, finishReason=%s, key=#%s: %s',
-                            max_output_tokens,
-                            finish_reason,
-                            key_index,
-                            exc,
-                        )
-                        logger.warning('[Gemini] Content preview: %s', content[:500])
-                        looks_truncated = finish_reason == 'MAX_TOKENS' or (
-                            content.startswith('{') and not content.rstrip().endswith('}')
-                        )
-                        if looks_truncated and max_output_tokens != max_output_attempts[-1]:
-                            break
-                        raise HTTPException(status_code=502, detail='Failed to parse LLM response as JSON')
+                data = response.json()
+                if 'error' in data:
+                    error_msg = redact_gemini_key(str(data['error'].get('message', data['error'])))
+                    raise HTTPException(status_code=502, detail=f'Gemini API error: {error_msg}')
 
-                    if 'summary' not in result:
-                        raise HTTPException(status_code=502, detail='Invalid response schema from Gemini')
+                candidates = data.get('candidates') or []
+                if not candidates:
+                    raise HTTPException(status_code=502, detail='No response from Gemini')
 
-                    mark_gemini_key_success(api_key)
-                    return normalize_summary_result(result)
+                candidate = candidates[0]
+                finish_reason = candidate.get('finishReason')
+                content = (
+                    candidate
+                    .get('content', {})
+                    .get('parts', [{}])[0]
+                    .get('text', '')
+                    .strip()
+                )
+                if not content:
+                    raise HTTPException(status_code=502, detail='Empty response from Gemini')
 
-            if last_parse_error is not None:
-                raise HTTPException(status_code=502, detail='Failed to parse LLM response as JSON')
-            if last_api_error_detail is not None:
-                raise HTTPException(status_code=502, detail=f'Gemini API error: {last_api_error_detail}')
-            raise HTTPException(status_code=502, detail='No response from Gemini')
+                try:
+                    result = extract_json_object(content)
+                except json.JSONDecodeError as exc:
+                    logger.warning(
+                        '[Gemini] JSON parse failed with maxOutputTokens=%s, finishReason=%s: %s',
+                        max_output_tokens,
+                        finish_reason,
+                        exc,
+                    )
+                    logger.warning('[Gemini] Content preview: %s', content[:500])
+                    looks_truncated = finish_reason == 'MAX_TOKENS' or (
+                        content.startswith('{') and not content.rstrip().endswith('}')
+                    )
+                    if looks_truncated:
+                        continue
+                    raise HTTPException(status_code=502, detail='Failed to parse LLM response as JSON')
+
+                if 'summary' not in result:
+                    raise HTTPException(status_code=502, detail='Invalid response schema from Gemini')
+
+                return normalize_summary_result(result)
+
+            raise HTTPException(status_code=502, detail='Failed to parse LLM response as JSON')
     except httpx.TimeoutException:
         raise HTTPException(status_code=504, detail='Gemini request timeout')
+    except httpx.RequestError as exc:
+        # The message can quote the request headers, so only the error type is reported.
+        logger.error('[Gemini] Request failed: %s', type(exc).__name__)
+        raise HTTPException(status_code=502, detail='Gemini request failed') from None
 
 
 async def generate_and_store_summary(

@@ -1,0 +1,14 @@
+# Direct runtime dependencies. After editing, regenerate both lock files from backend/:
+#   uv pip compile requirements.in --universal --python-version 3.11 -o requirements.txt
+#   uv pip compile requirements-dev.in --universal --python-version 3.11 -o requirements-dev.txt
+argon2-cffi
+asyncpg
+fastapi
+faster-whisper
+httpx
+passlib
+pydantic[email]
+python-dotenv
+python-jose
+python-multipart
+uvicorn
