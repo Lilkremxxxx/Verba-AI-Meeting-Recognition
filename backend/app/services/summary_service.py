@@ -22,6 +22,20 @@ def redact_gemini_key(text: str) -> str:
     return text.replace(settings.gemini_api_key, '[redacted]')
 
 
+class _RedactKeyFilter(logging.Filter):
+    # Replies are logged as previews and inside validation errors, so redact every line in one place.
+    def filter(self, record: logging.LogRecord) -> bool:
+        key = settings.gemini_api_key
+        if key:
+            message = record.getMessage()
+            if key in message:
+                record.msg, record.args = message.replace(key, '[redacted]'), None
+        return True
+
+
+logger.addFilter(_RedactKeyFilter())
+
+
 def render_transcript_with_timestamps(transcript_json_value: object) -> str:
     try:
         data = json.loads(transcript_json_value) if isinstance(transcript_json_value, str) else transcript_json_value

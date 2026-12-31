@@ -146,12 +146,9 @@ verba/
 |  |  |- services/
 |  |  |- types/
 |  |  `- utils/
-|  `- mock-server/
-|- contracts/
-|  |- api.md
-|  `- Structure.md
-|- public/
-`- requirements.txt
+|  `- public/
+|- docker-compose.yml
+`- PROCESS.md
 ```
 
 ## Công nghệ sử dụng
@@ -191,7 +188,7 @@ docker compose up --build
 
 Then open <http://localhost:8080> and create an account. The API docs are at <http://localhost:8000/docs>. The database schema is created at startup.
 
-**Gemini key.** Everything except summaries works without one. To enable summaries, copy `backend/.env.example` to `backend/.env`, set `LLM_API_KEY`, and run the command again. Set `SECRET_KEY` in the same file to stay logged in after a backend restart.
+**Gemini key.** Everything except summaries works without one. To enable summaries, copy `backend/.env.example` to `backend/.env`, set `GEMINI_API_KEY`, and run the command again. Set `SECRET_KEY` in the same file to stay logged in after a backend restart.
 
 **First transcription.** The speech model is not in the image. The first transcription downloads the multilingual Whisper `medium` model (about 1.5 GB) into the `models` volume, so it takes much longer than the next ones. Follow it with `docker compose logs -f backend`.
 
@@ -258,16 +255,19 @@ PG_DBNAME=verba
 PG_USER=postgres
 PG_PASSWORD=your_password
 
-LLM_API_KEY=your_gemini_api_key
+GEMINI_API_KEY=your_gemini_api_key
 LLM_MODEL=gemini-2.5-flash
 LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta
+MAX_UPLOAD_MB=500
 
 PHOWHISPER_CT2_DIR=backend/.cache/phowhisper-medium-ct2
-PHOWHISPER_DEVICE=cuda
-PHOWHISPER_COMPUTE_TYPE=float16
+PHOWHISPER_DEVICE=cpu
+PHOWHISPER_COMPUTE_TYPE=int8
 PHOWHISPER_BATCH_SIZE=16
 PHOWHISPER_BEAM_SIZE=1
 ```
+
+Máy có GPU NVIDIA thì đặt `PHOWHISPER_DEVICE=cuda` và `PHOWHISPER_COMPUTE_TYPE=float16`. Danh sách đầy đủ nằm trong `backend/.env.example`.
 
 ## API chính
 
@@ -288,10 +288,9 @@ PHOWHISPER_BEAM_SIZE=1
 - `POST /meetings/{meeting_id}/summarize`
 - `GET /meetings/{meeting_id}/summary`
 
-Chi tiết hợp đồng API đang được mô tả thêm trong:
+File ghi âm chỉ được trả qua đường dẫn có chữ ký và có hạn (`GET /media/{token}`), lấy từ `GET /meetings/{meeting_id}` của chính chủ cuộc họp.
 
-- `contracts/api.md`
-- `contracts/Structure.md`
+Mô tả API đầy đủ xem tại `/docs` khi backend đang chạy.
 
 ## Trạng thái hiện tại
 
@@ -309,8 +308,7 @@ Tuy nhiên, khi public lên GitHub nên lưu ý một số điểm:
 
 - Frontend đã có logic gọi `PATCH /meetings/{id}/transcript`, nhưng backend hiện chưa implement endpoint này.
 - Endpoint `POST /summarize` hiện đang để `501 Not implemented`; frontend đang dùng luồng `GET /meetings/{id}/summary` thay thế.
-- Repo hiện chưa thấy migration hoặc seed database hoàn chỉnh trong cấu trúc hiện tại, nên cần chuẩn bị schema PostgreSQL trước khi chạy end-to-end.
-- `requirements.txt` là danh sách phụ thuộc ở mức cơ bản; khi dựng môi trường STT hoặc LLM thật có thể cần bổ sung theo máy và GPU đang dùng.
+- Bản cài mặc định dùng Whisper `medium` đa ngôn ngữ; muốn dùng PhoWhisper phải tự chép model đã chuyển sang CTranslate2 vào (xem phần Quick start).
 
 ## Định hướng phát triển
 

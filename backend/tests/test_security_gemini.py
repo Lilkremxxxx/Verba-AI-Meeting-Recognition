@@ -103,6 +103,24 @@ def test_failures_never_expose_the_key(gemini, caplog, reply):
     assert FAKE_KEY not in caplog.text
 
 
+def test_reply_that_echoes_the_key_is_not_logged(gemini, caplog):
+    gemini[0].append(gemini_reply(f'not json, key {FAKE_KEY}', finish_reason=FAKE_KEY))
+
+    with pytest.raises(HTTPException):
+        summarize()
+    assert 'Content preview' in caplog.text
+    assert FAKE_KEY not in caplog.text
+
+
+def test_invalid_summary_that_echoes_the_key_is_not_logged(gemini, caplog):
+    gemini[0].append(gemini_reply(json.dumps({**SUMMARY, 'tasks': [{'owner': FAKE_KEY}]})))
+
+    with pytest.raises(HTTPException):
+        asyncio.run(summary_service.generate_and_store_summary(None, 'm1', 'transcript'))
+    assert 'Validation error' in caplog.text
+    assert FAKE_KEY not in caplog.text
+
+
 def test_timeout_answers_504(gemini):
     gemini[0].append(httpx.ReadTimeout('slow'))
 
