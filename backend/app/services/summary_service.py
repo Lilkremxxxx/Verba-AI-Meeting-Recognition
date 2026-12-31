@@ -214,6 +214,9 @@ def merge_summary_chunks(chunk_results: List[dict]) -> dict:
 async def call_gemini_summarize(transcript: str) -> dict:
     if not settings.gemini_api_key:
         raise HTTPException(status_code=500, detail='GEMINI_API_KEY not configured')
+    # httpcore logs an illegal header value in full at DEBUG.
+    if not (settings.gemini_api_key.isascii() and settings.gemini_api_key.isprintable()):
+        raise HTTPException(status_code=500, detail='GEMINI_API_KEY contains invalid characters')
 
     prompt = f"""Ban la he thong trich xuat bien ban cuoc hop tu MOT DOAN transcript.
 

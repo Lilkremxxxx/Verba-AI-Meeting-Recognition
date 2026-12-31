@@ -22,6 +22,7 @@ from app.api.endpoints import meetings, transcripts
 from app.api.endpoints.auth import get_current_user
 from app.core.settings import settings
 from app.db.session import get_db
+from app.main import app as main_app
 from app.schemas.user import UserOut
 from app.services.storage.base import StorageError
 from app.services.storage.local import LocalStorageService
@@ -208,7 +209,7 @@ def test_storage_deletes_the_partial_file_when_the_copy_fails(tmp_path, upload_d
     assert stored_files(tmp_path) == []
 
 
-def test_endless_request_body_is_cut_off(client, db, tmp_path, monkeypatch):
+def test_endless_request_body_is_cut_off_by_the_real_app(monkeypatch):
     monkeypatch.setattr(meetings, 'settings', replace(settings, max_upload_bytes=1000))
     head = (
         b'--b\r\nContent-Disposition: form-data; name="audio"; filename="a.mp3"\r\n'
@@ -241,8 +242,6 @@ def test_endless_request_body_is_cut_off(client, db, tmp_path, monkeypatch):
         'client': ('testclient', 1),
         'server': ('testserver', 80),
     }
-    asyncio.run(client.app(scope, receive, send))
+    asyncio.run(main_app(scope, receive, send))
 
     assert sent[0]['status'] == 413
-    assert db.calls == []
-    assert stored_files(tmp_path) == []

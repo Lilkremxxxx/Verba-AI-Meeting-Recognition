@@ -149,6 +149,17 @@ def test_missing_key_is_reported_without_a_request(gemini, monkeypatch):
     assert gemini[1] == []
 
 
+def test_malformed_key_is_refused_before_a_request(gemini, monkeypatch, caplog):
+    # httpcore logs an illegal header value at DEBUG, below anything this module can redact.
+    monkeypatch.setenv('GEMINI_API_KEY', f'{FAKE_KEY}\n{FAKE_KEY}')
+
+    with pytest.raises(HTTPException) as caught:
+        summarize()
+    assert FAKE_KEY not in caught.value.detail
+    assert FAKE_KEY not in caplog.text
+    assert gemini[1] == []
+
+
 def test_the_documented_llm_api_key_name_still_works(monkeypatch):
     monkeypatch.delenv('GEMINI_API_KEY')
     monkeypatch.setenv('LLM_API_KEY', f' {FAKE_KEY}\n')
