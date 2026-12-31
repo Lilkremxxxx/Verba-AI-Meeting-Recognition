@@ -4,6 +4,7 @@ from pathlib import Path
 from faster_whisper import BatchedInferencePipeline, WhisperModel
 
 from app.core.settings import settings
+from app.services.storage.local import LocalStorageService
 
 
 if settings.cuda12_dll_dir.exists():
@@ -18,7 +19,7 @@ def normalize_language(language: str | None) -> str:
 
 
 def resolve_audio_path(audio_path: str) -> str:
-    return str(settings.upload_dir / audio_path)
+    return str(LocalStorageService().resolve(audio_path))
 
 
 def build_ct2_transcriber() -> BatchedInferencePipeline:

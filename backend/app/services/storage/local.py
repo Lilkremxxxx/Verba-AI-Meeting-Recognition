@@ -13,8 +13,14 @@ class LocalStorageService(StorageService):
         self.base_dir.mkdir(exist_ok=True)
         self.base_url = base_url
 
+    def resolve(self, storage_path: str) -> Path:
+        full_path = (self.base_dir / storage_path).resolve()
+        if self.base_dir.resolve() not in full_path.parents:
+            raise StorageError("Path is outside the storage directory")
+        return full_path
+
     def save_file(self, file_obj, storage_path) -> str:
-        full_path = self.base_dir / storage_path
+        full_path = self.resolve(storage_path)
         full_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             with open(full_path, "wb") as f:
@@ -24,7 +30,7 @@ class LocalStorageService(StorageService):
             raise StorageError(f"Failed to save file: {e}")
 
     def delete(self, storage_path: str) -> bool:
-        full_path = self.base_dir / storage_path
+        full_path = self.resolve(storage_path)
         try:
             os.remove(full_path)
             return True
@@ -38,4 +44,4 @@ class LocalStorageService(StorageService):
         return f"{self.base_url}/media/{storage_path}"
 
     def exists(self, storage_path: str) -> bool:
-        return (self.base_dir / storage_path).exists()
+        return self.resolve(storage_path).exists()

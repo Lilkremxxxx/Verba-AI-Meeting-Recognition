@@ -2,6 +2,7 @@
 import os
 import uuid
 import logging
+from pathlib import PureWindowsPath
 from typing import Optional
 
 import asyncpg
@@ -102,6 +103,12 @@ def normalize_summary_update(request: SummaryUpdateRequest) -> SummaryData:
     )
 
 
+def clean_filename(filename: str | None) -> str:
+    # PureWindowsPath splits on both '/' and '\', whatever the server runs on.
+    name = PureWindowsPath(filename or '').name
+    return ''.join(char for char in name if char.isprintable())
+
+
 @router.get('/')
 async def get_all_meetings(
     db: asyncpg.Connection = Depends(get_db),
@@ -170,7 +177,8 @@ async def upload_single_meeting(
     current_user: UserOut = Depends(get_current_user),
 ):
     try:
-        extension = os.path.splitext(audio.filename)[1].lower().lstrip('.')
+        filename = clean_filename(audio.filename)
+        extension = os.path.splitext(filename)[1].lower().lstrip('.')
         if extension not in ['mp3', 'wav']:
             raise HTTPException(
                 status_code=422,
@@ -179,7 +187,7 @@ async def upload_single_meeting(
 
         meeting_id = str(uuid.uuid4())
         user_id = str(current_user.id)
-        storage_path = f'{user_id}/{meeting_id}/{audio.filename}'
+        storage_path = f'{user_id}/{meeting_id}/audio.{extension}'
 
         storage = LocalStorageService()
         saved_path = storage.save_file(audio.file, storage_path)
@@ -194,7 +202,7 @@ async def upload_single_meeting(
             meeting_id,
             current_user.id,
             title,
-            audio.filename,
+            filename,
             'LOCAL',
             storage_path,
             'QUEUED',
@@ -205,7 +213,7 @@ async def upload_single_meeting(
             'data': {
                 'id': meeting_id,
                 'title': title,
-                'filename': audio.filename,
+                'filename': filename,
                 'path': saved_path,
                 'size': file_stat.st_size,
                 'status': 'QUEUED',

@@ -18,8 +18,9 @@ class StorageService(ABC):
     enabling the application to work with different storage backends seamlessly.
     
     Storage Path Format (from API contract):
-        - LOCAL: uploads/{user_id}/{meeting_id}/{original_filename}
-        - S3: s3://bucket-name/{user_id}/{meeting_id}/{original_filename} (future)
+        - LOCAL: uploads/{user_id}/{meeting_id}/audio.{extension}
+          (rows created before names were server-generated end in {original_filename})
+        - S3: s3://bucket-name/{user_id}/{meeting_id}/audio.{extension} (future)
     """
 
     @abstractmethod
