@@ -18,12 +18,13 @@ class StorageService(ABC):
     enabling the application to work with different storage backends seamlessly.
     
     Storage Path Format (from API contract):
-        - LOCAL: uploads/{user_id}/{meeting_id}/{original_filename}
-        - S3: s3://bucket-name/{user_id}/{meeting_id}/{original_filename} (future)
+        - LOCAL: uploads/{user_id}/{meeting_id}/audio.{extension}
+          (rows created before names were server-generated end in {original_filename})
+        - S3: s3://bucket-name/{user_id}/{meeting_id}/audio.{extension} (future)
     """
 
     @abstractmethod
-    def save_file(self, file_obj, filename) -> str:
+    def save_file(self, file_obj, filename, max_bytes: int) -> str:
         """
         Save file, return path.
         
@@ -32,12 +33,14 @@ class StorageService(ABC):
             user_id: UUID of the user uploading the file
             meeting_id: UUID of the meeting
             filename: Original filename to store the file as
-            
+            max_bytes: Largest size to accept
+
         Returns:
             str: Storage path where the file was stored
                  Format: uploads/{user_id}/{meeting_id}/{filename}
             
         Raises:
+            FileTooLargeError: If the file is larger than max_bytes
             StorageError: If upload fails due to storage issues
         """
         pass
@@ -96,3 +99,7 @@ class StorageError(Exception):
     operations fail due to storage-specific issues.
     """
     pass
+
+
+class FileTooLargeError(StorageError):
+    """Raised when a file is larger than the caller allows."""

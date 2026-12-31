@@ -2,7 +2,6 @@
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 
 from app.api.api_router import api_router
 from app.core.settings import settings
@@ -32,7 +31,6 @@ async def add_process_time_header(request: Request, call_next):
 app.include_router(api_router)
 
 settings.upload_dir.mkdir(exist_ok=True)
-app.mount(settings.media_mount_path, StaticFiles(directory=str(settings.upload_dir)), name='media')
 
 
 @app.on_event('startup')

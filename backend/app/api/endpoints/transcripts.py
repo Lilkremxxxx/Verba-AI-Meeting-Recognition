@@ -114,7 +114,6 @@ async def patch_transcript(
 
 
 async def process_transcription(meeting_id: str, audio_path: str, language: str):
-    full_audio_path = resolve_audio_path(audio_path)
     pool = get_pool()
     if pool is None:
         raise RuntimeError('Database pool not initialized')
@@ -127,7 +126,7 @@ async def process_transcription(meeting_id: str, audio_path: str, language: str)
                 meeting_id,
             )
 
-        result = await asyncio.to_thread(transcribe_file, full_audio_path, language)
+        result = await asyncio.to_thread(transcribe_file, resolve_audio_path(audio_path), language)
 
         async with pool.acquire() as db:
             await db.execute(
