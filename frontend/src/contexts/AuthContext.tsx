@@ -2,6 +2,7 @@
 
 import { AuthContext } from "@/contexts/auth-context";
 import * as authService from "@/services/authService";
+import { forgetLlmAccount } from "@/lib/llm-account";
 
 interface User {
   id: string;
@@ -105,6 +106,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(() => {
+    forgetLlmAccount();
     setUser(null);
     setToken(null);
     clearPersistedAuth();

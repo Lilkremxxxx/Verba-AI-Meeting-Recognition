@@ -79,3 +79,21 @@ def test_missing_secret_key_stops_startup_with_a_clear_message():
     )
     assert result.returncode != 0
     assert 'SECRET_KEY is not set' in result.stderr
+
+
+@pytest.mark.parametrize(
+    'segments',
+    [
+        [],
+        [{'start': -1, 'end': 1, 'text': 'a'}],
+        [{'start': 0, 'end': 1, 'text': ''}],
+        [{'start': 0, 'end': 1, 'text': 'a' * 5_001}],
+        [{'start': 0, 'end': 1, 'text': 'a'}] * 20_001,
+    ],
+)
+def test_a_transcript_from_the_browser_is_checked(client, segments):
+    register(client)
+    headers = {'Authorization': f"Bearer {login(client).json()['access_token']}"}
+    url = '/meetings/8c1f0c1e-0000-4000-8000-000000000000/transcript'
+    assert client.put(url, json={'segments': segments}).status_code == 401
+    assert client.put(url, json={'segments': segments}, headers=headers).status_code == 422

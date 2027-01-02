@@ -1,4 +1,4 @@
-﻿from pydantic import BaseModel
+﻿from pydantic import BaseModel, Field
 from typing import List
 import os
 
@@ -18,8 +18,17 @@ class TranscriptOut(BaseModel):
     segments: List[SegmentOut]
 
 
+class RecognisedSegment(BaseModel):
+    start: float = Field(ge=0, allow_inf_nan=False)
+    end: float = Field(ge=0, allow_inf_nan=False)
+    speaker: str | None = Field(default=None, max_length=100)
+    text: str = Field(min_length=1, max_length=5_000)
+
+
 class TranscriptUpdateRequest(BaseModel):
-    segments: List[SegmentOut]
+    """What the browser heard in the recording. 20,000 segments are more than a day of speech."""
+
+    segments: List[RecognisedSegment] = Field(min_length=1, max_length=20_000)
 
 
 class TranscriptEditItem(BaseModel):

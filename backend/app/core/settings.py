@@ -28,11 +28,6 @@ class Settings:
     pg_user: str | None = os.getenv('PG_USER')
     pg_password: str | None = os.getenv('PG_PASSWORD')
 
-    llm_model: str = os.getenv('LLM_MODEL', 'gemini-2.5-flash').strip()
-    llm_base_url: str = os.getenv(
-        'LLM_BASE_URL',
-        'https://generativelanguage.googleapis.com/v1beta',
-    ).strip().rstrip('/')
     gemini_summary_max_output_tokens: int = int(
         os.getenv('GEMINI_SUMMARY_MAX_OUTPUT_TOKENS', '4096')
     )
@@ -66,11 +61,6 @@ class Settings:
                     'http://localhost:8080',
                 ],
             )
-
-    @property
-    def gemini_api_key(self) -> str:
-        # LLM_API_KEY is the name the README has documented so far.
-        return (os.getenv('GEMINI_API_KEY') or os.getenv('LLM_API_KEY', '')).strip()
 
 
 settings = Settings()

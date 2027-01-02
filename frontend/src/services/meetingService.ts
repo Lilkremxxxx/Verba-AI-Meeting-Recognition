@@ -2,13 +2,13 @@
  * Meeting service for API interactions
  */
 
+import type { LlmAccount } from "@/lib/llm-account";
+import type { SpokenSegment } from "@/lib/speech/segments";
 import { apiRequest, getAuthHeaders } from "@/services/apiClient";
 import type {
   Meeting,
   MeetingSummary,
-  SummarizeResponse,
   TranscriptResponse,
-  TranscriptSegment,
 } from "@/types/meeting";
 
 interface ServiceResult<T> {
@@ -157,20 +157,59 @@ export async function updateMeetingSummary(
 }
 
 /**
- * Generate summary from transcript segments
+ * Summarizes the stored transcript with the user's own AI account.
+ * A stored summary is returned as it is, unless regenerate is set.
  */
 export async function summarizeMeeting(
   id: string,
-  segments: TranscriptSegment[],
-): Promise<ServiceResult<SummarizeResponse>> {
+  llm: LlmAccount,
+  regenerate: boolean,
+): Promise<ServiceResult<MeetingSummary>> {
   return safeRequest("generating summary", () =>
-    apiRequest<SummarizeResponse>("/summarize", {
+    apiRequest<MeetingSummary>(buildMeetingPath(id, "/summarize"), {
       method: "POST",
       requireAuth: true,
       headers: {
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ id, segments }),
+      body: JSON.stringify({ llm, regenerate }),
+    }),
+  );
+}
+
+/**
+ * Lists the models that an API key can use
+ */
+export async function getLlmModels(
+  account: Omit<LlmAccount, "model">,
+): Promise<ServiceResult<string[]>> {
+  return safeRequest("listing models", () =>
+    apiRequest<string[]>("/llm/models", {
+      method: "POST",
+      requireAuth: true,
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(account),
+    }),
+  );
+}
+
+/**
+ * Stores the transcript that this browser made
+ */
+export async function saveTranscript(
+  id: string,
+  segments: SpokenSegment[],
+): Promise<ServiceResult<TranscriptResponse>> {
+  return safeRequest("saving transcript", () =>
+    apiRequest<TranscriptResponse>(buildMeetingPath(id, "/transcript"), {
+      method: "PUT",
+      requireAuth: true,
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ segments }),
     }),
   );
 }

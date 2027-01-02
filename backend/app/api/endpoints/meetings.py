@@ -298,7 +298,7 @@ async def delete_meeting(
 @router.post('/{meeting_id}/summarize', response_model=SummarizeByIdResponse)
 async def summarize_meeting(
     meeting_id: str,
-    request: SummarizeByIdRequest = SummarizeByIdRequest(),
+    request: SummarizeByIdRequest,
     db: asyncpg.Connection = Depends(get_db),
     current_user: UserOut = Depends(get_current_user),
 ):
@@ -308,11 +308,11 @@ async def summarize_meeting(
             raise HTTPException(status_code=404, detail='Meeting not found')
 
         cached_summary = parse_summary_payload(meeting.get('summary'))
-        if cached_summary:
+        if cached_summary and not request.regenerate:
             return build_summary_response(cached_summary)
 
         transcript_text = extract_transcript_text(meeting)
-        summary_data = await generate_and_store_summary(db, meeting_id, transcript_text)
+        summary_data = await generate_and_store_summary(db, meeting_id, transcript_text, request.llm)
         logger.info('[Summarize] Success for meeting %s, language=%s', meeting_id, request.language)
         return build_summary_response(summary_data)
     except HTTPException:
@@ -334,13 +334,9 @@ async def get_meeting_summary(
             raise HTTPException(status_code=404, detail='Meeting not found')
 
         cached_summary = parse_summary_payload(meeting.get('summary'))
-        if cached_summary:
-            return build_summary_response(cached_summary)
-
-        transcript_text = extract_transcript_text(meeting)
-        summary_data = await generate_and_store_summary(db, meeting_id, transcript_text)
-        logger.info('[GetSummary] Generated summary for meeting %s', meeting_id)
-        return build_summary_response(summary_data)
+        if not cached_summary:
+            raise HTTPException(status_code=404, detail='This meeting has no summary yet')
+        return build_summary_response(cached_summary)
     except HTTPException:
         raise
     except Exception as exc:
