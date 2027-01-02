@@ -14,11 +14,15 @@ export const LLM_PROVIDERS: Record<LlmProvider, { name: string; keyPage: string 
   openrouter: { name: "OpenRouter", keyPage: "https://openrouter.ai/settings/keys" },
 };
 
-const STORAGE_KEY = "verba_llm";
+/** One per Verba user, so that the next person on a shared browser does not spend someone else's credit. */
+function storageKey(): string {
+  const user = JSON.parse(localStorage.getItem("verba_user") ?? "null");
+  return `verba_llm:${user?.id ?? ""}`;
+}
 
 export function readLlmAccount(): LlmAccount | null {
   try {
-    const account = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null");
+    const account = JSON.parse(localStorage.getItem(storageKey()) ?? "null");
     return account?.provider in LLM_PROVIDERS && account.api_key && account.model ? account : null;
   } catch {
     return null;
@@ -26,9 +30,9 @@ export function readLlmAccount(): LlmAccount | null {
 }
 
 export function saveLlmAccount(account: LlmAccount) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(account));
+  localStorage.setItem(storageKey(), JSON.stringify(account));
 }
 
 export function forgetLlmAccount() {
-  localStorage.removeItem(STORAGE_KEY);
+  localStorage.removeItem(storageKey());
 }
