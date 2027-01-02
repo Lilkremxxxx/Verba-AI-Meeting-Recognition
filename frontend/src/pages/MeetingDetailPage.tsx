@@ -22,6 +22,7 @@ import {
   Clock,
   SkipForward,
   SkipBack,
+  Settings2,
   Sparkles,
   Download,
   FileText,
@@ -70,6 +71,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Progress } from "@/components/ui/progress";
+import { LlmAccountDialog } from "@/components/meeting/LlmAccountDialog";
+import { readLlmAccount, type LlmAccount } from "@/lib/llm-account";
+import {
+  transcribeOnDevice,
+  type SpeechLanguage,
+  type TranscribeProgress,
+} from "@/lib/speech/transcribe";
 
 import {
   getMeetingById,
@@ -78,7 +87,9 @@ import {
   updateTranscript,
   updateMeetingSummary,
   deleteMeeting,
+  saveTranscript,
   startTranscription,
+  summarizeMeeting,
 } from "@/services/meetingService";
 import type {
   Meeting,
@@ -128,6 +139,15 @@ export default function MeetingDetailPage() {
 
   // Transcription state
   const [transcribing, setTranscribing] = useState(false);
+  const [speechLanguage, setSpeechLanguage] = useState<SpeechLanguage>("vi");
+  // Set while this device does the work; the server reports no progress.
+  const [speechProgress, setSpeechProgress] = useState<TranscribeProgress | null>(null);
+  const [deviceFailed, setDeviceFailed] = useState(false);
+  const deviceRunRef = useRef<AbortController | null>(null);
+
+  // Summary settings
+  const [llmAccount, setLlmAccount] = useState(readLlmAccount);
+  const [llmDialogOpen, setLlmDialogOpen] = useState(false);
   const pollingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(
     null,
   );
@@ -230,6 +250,21 @@ export default function MeetingDetailPage() {
     fetchMeetingData();
   }, [id]);
 
+  // A summary made earlier is shown without asking the AI again
+  useEffect(() => {
+    if (!id) return;
+    let left = false;
+    getMeetingSummaryById(id).then((result) => {
+      if (left || !result.success || !result.data) return;
+      const stored = normalizeMeetingSummary(result.data);
+      setSummary(stored);
+      setSummaryDraft(cloneSummary(stored));
+    });
+    return () => {
+      left = true;
+    };
+  }, [id]);
+
   // Update active segment based on current time (throttled)
   useEffect(() => {
     if (segments.length === 0) return;
@@ -289,12 +324,70 @@ export default function MeetingDetailPage() {
     setIsPlaying(true);
   }, []);
 
+  const handleTranscribeOnDevice = useCallback(async () => {
+    if (!id) return;
+
+    const run = new AbortController();
+    deviceRunRef.current = run;
+    setTranscribing(true);
+    setDeviceFailed(false);
+    setSpeechProgress({ step: "model", percent: 0 });
+    try {
+      // The link to the recording expires, so a fresh one is asked for.
+      const fresh = await getMeetingById(id);
+      if (!fresh.data?.audioUrl) {
+        throw new Error(fresh.error || "Không tìm thấy file ghi âm");
+      }
+      const response = await fetch(fresh.data.audioUrl, { signal: run.signal });
+      if (!response.ok) {
+        throw new Error(`Không tải được file ghi âm (HTTP ${response.status})`);
+      }
+
+      const heard = await transcribeOnDevice(
+        await response.blob(),
+        speechLanguage,
+        setSpeechProgress,
+        run.signal,
+      );
+      if (heard.length === 0) {
+        throw new Error("Không nghe thấy lời nói nào trong bản ghi âm");
+      }
+
+      const saved = await saveTranscript(id, heard);
+      if (!saved.success || !saved.data) {
+        throw new Error(saved.error || "Không lưu được transcript");
+      }
+      setSegments(saved.data.segments);
+      setTranscriptError(false);
+      setMeeting((prev) => (prev ? { ...prev, status: "DONE" } : prev));
+      toast({
+        title: "Transcript hoàn tất",
+        description: "Âm thanh đã được nhận dạng ngay trên máy bạn.",
+      });
+    } catch (err) {
+      if (run.signal.aborted) return;
+      setDeviceFailed(true);
+      toast({
+        title: "Không nhận dạng được trên máy này",
+        description: err instanceof Error ? err.message : String(err),
+        variant: "destructive",
+      });
+    } finally {
+      if (!run.signal.aborted) {
+        setTranscribing(false);
+        setSpeechProgress(null);
+      }
+    }
+  }, [id, speechLanguage, toast]);
+
+  useEffect(() => () => deviceRunRef.current?.abort(), [id]);
+
   const handleStartTranscription = useCallback(async () => {
     if (!id) return;
 
     setTranscribing(true);
     try {
-      const result = await startTranscription(id);
+      const result = await startTranscription(id, speechLanguage);
       if (!result.success) {
         throw new Error(result.error || "Không thể bắt đầu transcript");
       }
@@ -375,7 +468,7 @@ export default function MeetingDetailPage() {
         variant: "destructive",
       });
     }
-  }, [id, navigate, toast]);
+  }, [id, speechLanguage, navigate, toast]);
 
   // Cleanup polling on unmount
   useEffect(() => {
@@ -483,7 +576,7 @@ export default function MeetingDetailPage() {
     }
   }, [id, navigate, toast]);
 
-  const handleSummarize = useCallback(async () => {
+  const handleSummarize = useCallback(async (account: LlmAccount | null, regenerate = false) => {
     if (!id || segments.length === 0) {
       toast({
         title: "Không thể tóm tắt",
@@ -493,11 +586,23 @@ export default function MeetingDetailPage() {
       return;
     }
 
+    if (!account) {
+      setLlmDialogOpen(true);
+      return;
+    }
+
+    if (
+      regenerate &&
+      !window.confirm("Tóm tắt hiện tại, gồm cả phần bạn đã chỉnh sửa, sẽ bị thay bằng bản mới. Tiếp tục?")
+    ) {
+      return;
+    }
+
     setLoadingSummary(true);
     setSummaryError(null);
 
     try {
-      const result = await getMeetingSummaryById(id);
+      const result = await summarizeMeeting(id, account, regenerate);
 
       if (result.success && result.data) {
         const normalizedSummary = normalizeMeetingSummary(result.data);
@@ -1101,16 +1206,24 @@ export default function MeetingDetailPage() {
                         nhanh trước khi export.
                       </p>
                       <Button
-                        onClick={handleSummarize}
+                        onClick={() => handleSummarize(llmAccount)}
                         disabled={!hasTranscript || loadingSummary}
                         className="mt-5 gap-2"
                       >
                         <Sparkles className="h-4 w-4" />
-                        Tải tóm tắt cuộc họp
+                        Tóm tắt cuộc họp
                       </Button>
-                      {!hasTranscript && (
+                      <Button
+                          onClick={() => setLlmDialogOpen(true)}
+                          variant="outline"
+                          className="ml-2 mt-5 gap-2"
+                        >
+                          <Settings2 className="h-4 w-4" />
+                          {llmAccount ? llmAccount.model : "Chọn API và model"}
+                        </Button>
+                        {!hasTranscript && (
                         <p className="mt-3 text-xs text-muted-foreground">
-                          Cần có transcript trước khi lấy summary.
+                          Cần có transcript trước khi tóm tắt.
                         </p>
                       )}
                     </div>
@@ -1136,12 +1249,20 @@ export default function MeetingDetailPage() {
                         <AlertDescription>{summaryError}</AlertDescription>
                       </Alert>
                       <Button
-                        onClick={handleSummarize}
+                        onClick={() => handleSummarize(llmAccount)}
                         variant="outline"
                         className="gap-2"
                       >
                         Thử lại
                       </Button>
+                        <Button
+                          onClick={() => setLlmDialogOpen(true)}
+                          variant="outline"
+                          className="ml-2 gap-2"
+                        >
+                          <Settings2 className="h-4 w-4" />
+                          Đổi API hoặc model
+                        </Button>
                     </div>
                   ) : (
                     <div className="space-y-5">
@@ -1198,14 +1319,23 @@ export default function MeetingDetailPage() {
                                 Chỉnh sửa
                               </Button>
                               <Button
-                                onClick={handleSummarize}
+                                onClick={() => handleSummarize(llmAccount, true)}
                                 size="sm"
                                 variant="outline"
                                 className="gap-2"
                                 disabled={loadingSummary}
                               >
                                 <Sparkles className="h-4 w-4" />
-                                Tải lại từ API
+                                Tạo lại tóm tắt
+                              </Button>
+                              <Button
+                                onClick={() => setLlmDialogOpen(true)}
+                                size="sm"
+                                variant="outline"
+                                className="gap-2"
+                              >
+                                <Settings2 className="h-4 w-4" />
+                                {llmAccount ? llmAccount.model : "Chọn API và model"}
                               </Button>
                             </>
                           )}
@@ -1664,14 +1794,29 @@ export default function MeetingDetailPage() {
 
               {/* Start Transcription button - show when no transcript */}
               {!hasTranscript && !transcribing && (
-                <Button
-                  onClick={handleStartTranscription}
-                  className="gap-2"
-                  size="sm"
-                >
-                  <Mic className="h-4 w-4" />
-                  Bắt đầu Transcript
-                </Button>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <Select
+                    value={speechLanguage}
+                    onValueChange={(value) => setSpeechLanguage(value as SpeechLanguage)}
+                  >
+                    <SelectTrigger className="h-9 w-36" aria-label="Ngôn ngữ trong bản ghi âm">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="vi">Tiếng Việt</SelectItem>
+                      <SelectItem value="en">Tiếng Anh</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  {deviceFailed && (
+                    <Button onClick={handleStartTranscription} variant="outline" size="sm">
+                      Chạy trên máy chủ
+                    </Button>
+                  )}
+                  <Button onClick={handleTranscribeOnDevice} disabled={!hasAudio} className="gap-2" size="sm">
+                    <Mic className="h-4 w-4" />
+                    Phân tích
+                  </Button>
+                </div>
               )}
               {transcribing && (
                 <Button disabled size="sm" className="gap-2">
@@ -1723,10 +1868,22 @@ export default function MeetingDetailPage() {
                 </div>
                 {transcribing ? (
                   <>
-                    <p className="font-medium">Đang xử lý transcript...</p>
-                    <p className="text-sm mt-1">
-                      Hệ thống đang chuyển đổi âm thanh thành văn bản, vui lòng
-                      chờ.
+                    <p className="font-medium">
+                      {speechProgress?.step === "model"
+                        ? "Đang tải model nhận dạng về máy..."
+                        : "Đang xử lý transcript..."}
+                    </p>
+                    {speechProgress && (
+                      <Progress
+                        value={speechProgress.percent}
+                        aria-label="Tiến độ"
+                        className="mx-auto mt-3 h-2 max-w-sm"
+                      />
+                    )}
+                    <p className="text-sm mt-2">
+                      {speechProgress
+                        ? `${speechProgress.percent}%. Máy của bạn đang làm việc này, hãy giữ trang mở đến khi xong.`
+                        : "Hệ thống đang chuyển đổi âm thanh thành văn bản, vui lòng chờ."}
                     </p>
                   </>
                 ) : (
@@ -1734,8 +1891,9 @@ export default function MeetingDetailPage() {
                     <p className="font-medium">Chưa có transcript</p>
                     <p className="text-sm mt-1">
                       Nhấn nút{" "}
-                      <span className="font-semibold">Bắt đầu Transcript</span>{" "}
-                      ở góc trên để xử lý bản ghi âm.
+                      <span className="font-semibold">Phân tích</span>{" "}
+                      ở góc trên. Âm thanh được nhận dạng ngay trên máy bạn; lần
+                      đầu tải model khoảng 40 MB.
                     </p>
                   </>
                 )}
@@ -1851,6 +2009,19 @@ export default function MeetingDetailPage() {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        {llmDialogOpen && (
+          <LlmAccountDialog
+            onSaved={(account) => {
+              setLlmAccount(account);
+              setLlmDialogOpen(false);
+            }}
+            onClose={() => {
+              setLlmAccount(readLlmAccount());
+              setLlmDialogOpen(false);
+            }}
+          />
+        )}
 
         {/* Delete Confirmation Dialog */}
         <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>

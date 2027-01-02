@@ -54,15 +54,17 @@ Mục tiêu của dự án là rút ngắn thời gian viết biên bản họp 
 
 ### 3. Phiên âm audio
 
-- Backend dùng `FastAPI BackgroundTasks` để xử lý nền
-- Tích hợp `faster-whisper` với mô hình `PhoWhisper` dạng CTranslate2
-- Hỗ trợ polling trạng thái từ frontend
+- Nhận dạng ngay trên máy người dùng bằng [TinyASR](https://github.com/dkaraush/tinyasr) (WebAssembly), tiếng Việt hoặc tiếng Anh; máy chủ chỉ nhận văn bản
+- Lần đầu trình duyệt tải model khoảng 40 MB rồi giữ lại cho các lần sau
+- Khi trình duyệt không chạy được, có thể chuyển sang `faster-whisper` / `PhoWhisper` trên máy chủ
+- Không phân biệt người nói
 - Lưu transcript text và transcript segments vào PostgreSQL
 
 ### 4. Tóm tắt AI
 
 - Tóm tắt từ transcript đã tạo
-- Gọi Gemini API để sinh dữ liệu summary
+- Người dùng tự nhập API key và chọn model của Google Gemini, OpenAI, DeepSeek hoặc OpenRouter
+- Key chỉ lưu trong trình duyệt, đi kèm từng yêu cầu tóm tắt; máy chủ không lưu và không ghi vào log
 - Trả về summary có cấu trúc gồm:
   - `summary`
   - `decisions`
@@ -89,8 +91,8 @@ Backend (FastAPI)
     |
     |-- PostgreSQL: users, meetings, transcript, summary
     |-- Local Storage: lưu file audio trong backend/uploads
-    |-- STT Engine: PhoWhisper / faster-whisper
-    |-- LLM: Gemini API để tóm tắt
+    |-- STT dự phòng: PhoWhisper / faster-whisper
+    |-- LLM: Gemini, OpenAI, DeepSeek hoặc OpenRouter, bằng API key của người dùng
 ```
 
 ## Luồng xử lý chính
@@ -105,18 +107,17 @@ Backend (FastAPI)
 
 ### 2. Chạy transcript
 
-1. Tại trang chi tiết cuộc họp, người dùng bấm `Bắt đầu Transcript`.
-2. Frontend gọi `POST /meetings/{meeting_id}/transcribe`.
-3. Backend chạy background task để phiên âm audio.
-4. Trong quá trình xử lý, trạng thái chuyển sang `PROCESSING`.
-5. Khi hoàn tất, transcript được lưu vào DB và trạng thái chuyển thành `DONE`.
+1. Tại trang chi tiết cuộc họp, người dùng chọn ngôn ngữ rồi bấm `Phân tích`.
+2. Trình duyệt tải file ghi âm, cắt thành đoạn 60 giây và nhận dạng từng đoạn bằng TinyASR trong Web Worker.
+3. Frontend gửi các đoạn văn bản kèm thời gian bằng `PUT /meetings/{meeting_id}/transcript`; trạng thái chuyển thành `DONE`.
+4. Nếu trình duyệt không làm được, nút `Chạy trên máy chủ` gọi `POST /meetings/{meeting_id}/transcribe` để backend phiên âm.
 
 ### 3. Sinh summary
 
-1. Sau khi transcript có dữ liệu, frontend gọi `GET /meetings/{meeting_id}/summary`.
-2. Backend kiểm tra summary đã cache chưa.
-3. Nếu chưa có, hệ thống trích xuất transcript text và gửi sang Gemini.
-4. Kết quả được chuẩn hóa, lưu vào DB, rồi trả lại cho frontend.
+1. Người dùng nhập API key và chọn model một lần; `POST /llm/models` liệt kê các model mà key dùng được.
+2. Frontend gọi `POST /meetings/{meeting_id}/summarize` kèm nhà cung cấp, key và model.
+3. Backend trả summary đã lưu nếu có; nếu chưa có, hoặc khi `regenerate` là `true`, backend gửi transcript sang nhà cung cấp đó.
+4. Kết quả được chuẩn hóa, lưu vào DB, rồi trả lại cho frontend. `GET /meetings/{meeting_id}/summary` chỉ đọc bản đã lưu.
 
 ## Cấu trúc thư mục
 
@@ -171,10 +172,9 @@ verba/
 - asyncpg
 - PostgreSQL
 - JWT + passlib/argon2
-- `faster-whisper`
-- PhoWhisper CTranslate2 model
+- TinyASR (WebAssembly, trong trình duyệt)
+- `faster-whisper`, PhoWhisper CTranslate2 (dự phòng trên máy chủ)
 - httpx
-- Gemini API
 
 ## Cách chạy local
 
@@ -188,9 +188,11 @@ docker compose up --build
 
 Then open <http://localhost:8080> and create an account. The API docs are at <http://localhost:8000/docs>. The database schema is created at startup.
 
-**Gemini key.** Everything except summaries works without one. To enable summaries, copy `backend/.env.example` to `backend/.env`, set `GEMINI_API_KEY`, and run the command again. Set `SECRET_KEY` in the same file to stay logged in after a backend restart.
+**AI key for summaries.** The server has none. Each user opens a meeting, chooses Google Gemini, OpenAI, DeepSeek or OpenRouter, pastes their own API key and picks a model. The key stays in their browser. Copy `backend/.env.example` to `backend/.env` and set `SECRET_KEY` to stay logged in after a backend restart.
 
-**First transcription.** The speech model is not in the image. The first transcription downloads the multilingual Whisper `medium` model (about 1.5 GB) into the `models` volume, so it takes much longer than the next ones. Follow it with `docker compose logs -f backend`.
+**Transcription.** It runs in the browser with TinyASR, whose models (72 MB) are downloaded and checked against a pinned SHA-256 while the frontend is built. Keep the page open until it is done. Serve Verba over https, or from localhost: on a plain http address the browser cannot keep the model and downloads it again each time.
+
+**Transcription on the server.** Offered when the browser fails. The model is not in the image: the first run downloads the multilingual Whisper `medium` model (about 1.5 GB) into the `models` volume. Follow it with `docker compose logs -f backend`.
 
 **PhoWhisper.** [PhoWhisper](https://github.com/VinAIResearch/PhoWhisper) is the model this project was built for, but it is not published by the faster-whisper authors and is not downloaded automatically. If you have PhoWhisper-medium converted to CTranslate2 format, copy it in and it is used instead of Whisper:
 
@@ -255,9 +257,6 @@ PG_DBNAME=verba
 PG_USER=postgres
 PG_PASSWORD=your_password
 
-GEMINI_API_KEY=your_gemini_api_key
-LLM_MODEL=gemini-2.5-flash
-LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta
 MAX_UPLOAD_MB=500
 
 PHOWHISPER_CT2_DIR=backend/.cache/phowhisper-medium-ct2
@@ -306,8 +305,7 @@ Dự án hiện đã có nền tảng tốt để demo luồng chính:
 
 Tuy nhiên, khi public lên GitHub nên lưu ý một số điểm:
 
-- Frontend đã có logic gọi `PATCH /meetings/{id}/transcript`, nhưng backend hiện chưa implement endpoint này.
-- Endpoint `POST /summarize` hiện đang để `501 Not implemented`; frontend đang dùng luồng `GET /meetings/{id}/summary` thay thế.
+- Endpoint `POST /summarize` hiện đang để `501 Not implemented`; frontend dùng `POST /meetings/{id}/summarize` thay thế.
 - Bản cài mặc định dùng Whisper `medium` đa ngôn ngữ; muốn dùng PhoWhisper phải tự chép model đã chuyển sang CTranslate2 vào (xem phần Quick start).
 
 ## Định hướng phát triển

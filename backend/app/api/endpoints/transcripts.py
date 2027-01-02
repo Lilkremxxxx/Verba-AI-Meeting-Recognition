@@ -10,6 +10,7 @@ from app.schemas.transcript import (
     TranscribeRequest,
     TranscriptOut,
     TranscriptPatchRequest,
+    TranscriptUpdateRequest,
 )
 from app.services.stt.phowhisper import resolve_audio_path, transcribe_file
 
@@ -68,6 +69,32 @@ async def get_transcript(
     raw = meeting['transcript_json']
     segments = json.loads(raw) if isinstance(raw, str) else (raw or [])
     return TranscriptOut(meeting_id=meeting_id, status=meeting['status'], segments=segments)
+
+
+@router.put('/{meeting_id}/transcript')
+async def put_transcript(
+    meeting_id: str,
+    request: TranscriptUpdateRequest,
+    db=Depends(get_db),
+    current_user=Depends(get_current_user),
+) -> TranscriptOut:
+    segments = [segment.model_dump() for segment in request.segments]
+    updated = await db.fetchval(
+        '''
+        UPDATE meetings
+        SET status = 'DONE', transcript = $1, transcript_json = $2::jsonb, updated_at = NOW()
+        WHERE id = $3 AND user_id = $4
+        RETURNING id
+        ''',
+        build_transcript_text(segments),
+        json.dumps(segments, ensure_ascii=False),
+        meeting_id,
+        current_user.id,
+    )
+    if not updated:
+        raise HTTPException(404, 'Meeting not found')
+
+    return TranscriptOut(meeting_id=meeting_id, status='DONE', segments=segments)
 
 
 @router.patch('/{meeting_id}/transcript')

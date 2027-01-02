@@ -6,34 +6,18 @@ import re
 from typing import List, Optional
 
 import asyncpg
-import httpx
 from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.core.settings import settings
-from app.schemas.meeting import SummaryData, SummarizeByIdResponse
+from app.schemas.meeting import LlmChoice, SummaryData, SummarizeByIdResponse
+from app.services.llm import RedactKeyFilter, complete_json
 
 
 logger = logging.getLogger(__name__)
 
 
-def redact_gemini_key(text: str) -> str:
-    # Google repeats the key in some errors, e.g. "Consumer 'api_key:...' has been suspended".
-    return text.replace(settings.gemini_api_key, '[redacted]')
-
-
-class _RedactKeyFilter(logging.Filter):
-    # Replies are logged as previews and inside validation errors, so redact every line in one place.
-    def filter(self, record: logging.LogRecord) -> bool:
-        key = settings.gemini_api_key
-        if key:
-            message = record.getMessage()
-            if key in message:
-                record.msg, record.args = message.replace(key, '[redacted]'), None
-        return True
-
-
-logger.addFilter(_RedactKeyFilter())
+logger.addFilter(RedactKeyFilter())
 
 
 def render_transcript_with_timestamps(transcript_json_value: object) -> str:
@@ -225,13 +209,7 @@ def merge_summary_chunks(chunk_results: List[dict]) -> dict:
     }
 
 
-async def call_gemini_summarize(transcript: str) -> dict:
-    if not settings.gemini_api_key:
-        raise HTTPException(status_code=500, detail='GEMINI_API_KEY not configured')
-    # httpcore logs an illegal header value in full at DEBUG.
-    if not (settings.gemini_api_key.isascii() and settings.gemini_api_key.isprintable()):
-        raise HTTPException(status_code=500, detail='GEMINI_API_KEY contains invalid characters')
-
+async def summarize_chunk(transcript: str, llm: LlmChoice) -> dict:
     prompt = f"""Ban la he thong trich xuat bien ban cuoc hop tu MOT DOAN transcript.
 
 Yeu cau:
@@ -270,100 +248,31 @@ Rang buoc output cho moi lan tra loi:
 Transcript doan nay:
 {transcript}"""
 
-    max_output_attempts: List[int] = []
-    for candidate in (
-        settings.gemini_summary_max_output_tokens,
-        max(settings.gemini_summary_max_output_tokens * 2, 8192),
-    ):
-        if candidate not in max_output_attempts:
-            max_output_attempts.append(candidate)
+    for attempt in (1, 2):
+        content, truncated = await complete_json(llm, prompt, attempt)
+        try:
+            result = extract_json_object(content)
+        except json.JSONDecodeError as exc:
+            logger.warning('[Summarize] JSON parse failed, attempt %s, truncated=%s: %s', attempt, truncated, exc)
+            logger.warning('[Summarize] Content preview: %s', content[:500])
+            # Only Gemini is given a limit that a second attempt can raise.
+            looks_truncated = truncated or (content.startswith('{') and not content.endswith('}'))
+            if looks_truncated and llm.provider == 'gemini':
+                continue
+            break
 
-    native_base_url = settings.llm_base_url.removesuffix('/openai')
-    url = f'{native_base_url}/models/{settings.llm_model}:generateContent'
-    headers = {'Content-Type': 'application/json', 'x-goog-api-key': settings.gemini_api_key}
+        if 'summary' not in result:
+            raise HTTPException(status_code=502, detail='Invalid response schema from LLM')
+        return normalize_summary_result(result)
 
-    try:
-        async with httpx.AsyncClient(timeout=90.0) as client:
-            for max_output_tokens in max_output_attempts:
-                payload = {
-                    'contents': [{'parts': [{'text': prompt}]}],
-                    'generationConfig': {
-                        'temperature': 0.1,
-                        'maxOutputTokens': max_output_tokens,
-                        'responseMimeType': 'application/json',
-                    },
-                }
-
-                response = await client.post(url, headers=headers, json=payload)
-
-                if response.status_code == 429:
-                    logger.warning('[Gemini] Hit rate limit')
-                    raise HTTPException(status_code=502, detail='Gemini API error: rate limit reached')
-
-                if response.status_code != 200:
-                    logger.error(
-                        '[Gemini] HTTP %s: %s',
-                        response.status_code,
-                        redact_gemini_key(response.text)[:500],
-                    )
-                    raise HTTPException(status_code=502, detail=f'Gemini API error: HTTP {response.status_code}')
-
-                data = response.json()
-                if 'error' in data:
-                    error_msg = redact_gemini_key(str(data['error'].get('message', data['error'])))
-                    raise HTTPException(status_code=502, detail=f'Gemini API error: {error_msg}')
-
-                candidates = data.get('candidates') or []
-                if not candidates:
-                    raise HTTPException(status_code=502, detail='No response from Gemini')
-
-                candidate = candidates[0]
-                finish_reason = candidate.get('finishReason')
-                content = (
-                    candidate
-                    .get('content', {})
-                    .get('parts', [{}])[0]
-                    .get('text', '')
-                    .strip()
-                )
-                if not content:
-                    raise HTTPException(status_code=502, detail='Empty response from Gemini')
-
-                try:
-                    result = extract_json_object(content)
-                except json.JSONDecodeError as exc:
-                    logger.warning(
-                        '[Gemini] JSON parse failed with maxOutputTokens=%s, finishReason=%s: %s',
-                        max_output_tokens,
-                        finish_reason,
-                        exc,
-                    )
-                    logger.warning('[Gemini] Content preview: %s', content[:500])
-                    looks_truncated = finish_reason == 'MAX_TOKENS' or (
-                        content.startswith('{') and not content.rstrip().endswith('}')
-                    )
-                    if looks_truncated:
-                        continue
-                    raise HTTPException(status_code=502, detail='Failed to parse LLM response as JSON')
-
-                if 'summary' not in result:
-                    raise HTTPException(status_code=502, detail='Invalid response schema from Gemini')
-
-                return normalize_summary_result(result)
-
-            raise HTTPException(status_code=502, detail='Failed to parse LLM response as JSON')
-    except httpx.TimeoutException:
-        raise HTTPException(status_code=504, detail='Gemini request timeout')
-    except httpx.RequestError as exc:
-        # The message can quote the request headers, so only the error type is reported.
-        logger.error('[Gemini] Request failed: %s', type(exc).__name__)
-        raise HTTPException(status_code=502, detail='Gemini request failed') from None
+    raise HTTPException(status_code=502, detail='Failed to parse LLM response as JSON')
 
 
 async def generate_and_store_summary(
     db: asyncpg.Connection,
     meeting_id: str,
     transcript_text: str,
+    llm: LlmChoice,
 ) -> SummaryData:
     if not transcript_text or not transcript_text.strip():
         raise HTTPException(status_code=400, detail='Transcript is empty')
@@ -372,7 +281,7 @@ async def generate_and_store_summary(
 
     transcript_chunks = split_transcript_for_summary(transcript_text)
     if len(transcript_chunks) == 1:
-        llm_result = await call_gemini_summarize(transcript_chunks[0])
+        llm_result = await summarize_chunk(transcript_chunks[0], llm)
     else:
         logger.info(
             '[Summarize] Using chunked summarize for meeting %s: %s chunks',
@@ -382,7 +291,7 @@ async def generate_and_store_summary(
         chunk_results: List[dict] = []
         for index, chunk in enumerate(transcript_chunks, start=1):
             logger.info('[Summarize] Chunk %s/%s: %s chars', index, len(transcript_chunks), len(chunk))
-            chunk_results.append(await call_gemini_summarize(chunk))
+            chunk_results.append(await summarize_chunk(chunk, llm))
         llm_result = merge_summary_chunks(chunk_results)
 
     try:

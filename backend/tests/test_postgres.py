@@ -5,7 +5,9 @@ VERBA_TEST_POSTGRES=1 yourself, otherwise the file is skipped.
 """
 import asyncio
 import io
+import json
 import os
+import uuid
 import wave
 
 import asyncpg
@@ -13,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.api.endpoints import transcripts
+from app.services import summary_service
 from app.core.settings import settings
 from app.db.migrations import MIGRATIONS, apply_migrations
 from app.main import app
@@ -97,6 +100,26 @@ def test_meeting_lifecycle(monkeypatch):
         )
         assert edited.status_code == 200
         assert client.get(f'{url}/transcript').json()['segments'][0]['text'] == 'chào bạn'
+
+        heard = [{'start': 0, 'end': 1.5, 'text': 'nghe trên trình duyệt'}]
+        replaced = client.put(f'{url}/transcript', json={'segments': heard})
+        assert (replaced.status_code, replaced.json()['status']) == (200, 'DONE')
+        assert client.get(f'{url}/transcript').json()['segments'] == [{**heard[0], 'speaker': None}]
+        elsewhere = f'/meetings/{uuid.uuid4()}/transcript'
+        assert client.put(elsewhere, json={'segments': heard}).status_code == 404
+
+        async def reply(choice, prompt, attempt):
+            assert 'nghe trên trình duyệt' in prompt
+            return json.dumps({**summary, 'summary': choice.model}), False
+
+        monkeypatch.setattr(summary_service, 'complete_json', reply)
+        assert client.get(f'{url}/summary').status_code == 404
+        assert client.post(f'{url}/summarize', json={}).status_code == 422
+        # A stored summary is returned as it is, unless a new one is asked for.
+        for model, regenerate, expected in [('a', False, 'a'), ('b', False, 'a'), ('b', True, 'b')]:
+            account = {'provider': 'gemini', 'api_key': 'fake-key', 'model': model}
+            made = client.post(f'{url}/summarize', json={'llm': account, 'regenerate': regenerate})
+            assert made.json()['summary'] == expected
 
         assert client.patch(f'{url}/summary', json=summary).status_code == 200
         assert client.get(f'{url}/summary').json() == summary
